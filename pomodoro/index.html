@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>番茄鐘</title>
+<style>
+  :root { --bg:#fff5f3; --fg:#2b1d1a; --accent:#e5533d; --card:#fff; --line:#f0d9d4; --muted:#8a6f69; }
+  body.break { --bg:#effaf3; --fg:#17301f; --accent:#2e9e5b; --card:#fff; --line:#cfe9d8; --muted:#5f7f69; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#241613; --fg:#f7e6e2; --accent:#ff7a63; --card:#2f1d19; --line:#47302b; --muted:#b99a94; }
+    body.break { --bg:#112118; --fg:#e2f5e9; --accent:#4cc47f; --card:#183024; --line:#254a36; --muted:#8bb59b; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--fg);
+         font:16px/1.5 system-ui,"Noto Sans TC",sans-serif; transition:background .3s; }
+  .box { width:min(92vw,380px); text-align:center; }
+  .mode { display:flex; gap:6px; justify-content:center; margin-bottom:20px; }
+  .mode button { border:1px solid var(--line); background:var(--card); color:var(--fg); padding:6px 14px; border-radius:20px; cursor:pointer; }
+  .mode button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .time { font-size:5.5rem; font-weight:700; font-variant-numeric:tabular-nums; letter-spacing:2px; }
+  .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin:8px 0 24px; }
+  .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .5s linear; }
+  .ctl button { font-size:1.05rem; padding:12px 28px; margin:0 4px; border-radius:10px; border:0; cursor:pointer; background:var(--accent); color:#fff; }
+  .ctl button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); }
+  .stat { margin-top:24px; color:var(--muted); font-size:.9rem; }
+  details { margin-top:18px; color:var(--muted); font-size:.9rem; }
+  details label { margin:0 8px; }
+  details input { width:56px; padding:4px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); }
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="mode">
+    <button data-m="work" class="on">專注</button>
+    <button data-m="short">短休息</button>
+    <button data-m="long">長休息</button>
+  </div>
+  <div class="time" id="time">25:00</div>
+  <div class="bar"><i id="prog"></i></div>
+  <div class="ctl">
+    <button id="go">開始</button>
+    <button id="reset" class="ghost">重設</button>
+  </div>
+  <div class="stat">今天完成 <b id="count">0</b> 個番茄</div>
+  <details>
+    <summary>自訂時間(分鐘)</summary>
+    <p>
+      <label>專注 <input id="c-work" type="number" min="1" max="180" value="25"></label>
+      <label>短休 <input id="c-short" type="number" min="1" max="60" value="5"></label>
+      <label>長休 <input id="c-long" type="number" min="1" max="60" value="15"></label>
+    </p>
+  </details>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const KEY = 'pomodoro-v1';
+const today = () => new Date().toISOString().slice(0, 10);
+
+let cfg = { work: 25, short: 5, long: 15 };
+let stats = { date: today(), count: 0 };
+try {
+  Object.assign(cfg, JSON.parse(localStorage.getItem(KEY + '-cfg')));
+  const s = JSON.parse(localStorage.getItem(KEY + '-stats'));
+  if (s && s.date === today()) stats = s;
+} catch {}
+
+let mode = 'work', total = cfg.work * 60, endAt = null, left = total, timer = null;
+
+const fmt = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+
+function render() {
+  $('#time').textContent = fmt(left);
+  $('#prog').style.width = (100 * (total - left) / total) + '%';
+  $('#go').textContent = timer ? '暫停' : (left < total ? '繼續' : '開始');
+  $('#count').textContent = stats.count;
+  document.body.classList.toggle('break', mode !== 'work');
+  document.title = timer ? `${fmt(left)} · 番茄鐘` : '番茄鐘';
+  document.querySelectorAll('.mode button').forEach(b => b.classList.toggle('on', b.dataset.m === mode));
+}
+
+function setMode(m) {
+  stop(); mode = m; total = left = cfg[m] * 60; render();
+}
+function stop() { clearInterval(timer); timer = null; }
+
+function tick() {
+  left = Math.max(0, Math.round((endAt - Date.now()) / 1000)); // 以時間戳計算,背景分頁也準
+  if (left === 0) return done();
+  render();
+}
+function done() {
+  stop(); beep();
+  if (mode === 'work') {
+    stats.count++;
+    try { localStorage.setItem(KEY + '-stats', JSON.stringify(stats)); } catch {}
+    notify('專注結束,休息一下!');
+    setMode(stats.count % 4 === 0 ? 'long' : 'short');
+  } else { notify('休息結束,開始專注!'); setMode('work'); }
+}
+function beep() {
+  try {
+    const a = new AudioContext(), o = a.createOscillator(), g = a.createGain();
+    o.connect(g); g.connect(a.destination); o.frequency.value = 880; g.gain.value = .15;
+    o.start(); o.stop(a.currentTime + .4);
+  } catch {}
+}
+function notify(msg) {
+  if ('Notification' in window && Notification.permission === 'granted') new Notification('番茄鐘', { body: msg });
+}
+
+$('#go').onclick = () => {
+  if (timer) { stop(); render(); return; }
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+  endAt = Date.now() + left * 1000;
+  timer = setInterval(tick, 250); render();
+};
+$('#reset').onclick = () => setMode(mode);
+document.querySelectorAll('.mode button').forEach(b => b.onclick = () => setMode(b.dataset.m));
+['work', 'short', 'long'].forEach(k => {
+  const el = $('#c-' + k); el.value = cfg[k];
+  el.onchange = () => {
+    cfg[k] = Math.min(+el.max, Math.max(1, parseInt(el.value) || cfg[k])); el.value = cfg[k];
+    try { localStorage.setItem(KEY + '-cfg', JSON.stringify(cfg)); } catch {}
+    if (k === mode) setMode(mode);
+  };
+});
+setMode('work');
+</script>
+</body>
+</html>

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分帳計算器</title>
+<style>
+  :root { --bg:#f6f7fb; --card:#fff; --fg:#1f2430; --muted:#6b7280; --accent:#2f6fed; --line:#e3e6ee; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161c; --card:#1e2129; --fg:#e8eaf0; --muted:#9aa1b0; --accent:#6c9bff; --line:#2d313c; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui,"Noto Sans TC",sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:20px 16px 40px; }
+  h1 { font-size:1.4rem; margin:0 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  label { display:block; font-size:.85rem; color:var(--muted); margin-bottom:4px; }
+  input { width:100%; padding:10px; font-size:1rem; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg); }
+  .row { display:flex; gap:10px; }
+  .row > div { flex:1; }
+  .person { display:flex; gap:8px; margin-bottom:8px; }
+  .person input:first-child { flex:2; } .person input:nth-child(2) { flex:1; }
+  button { cursor:pointer; border:0; border-radius:8px; padding:10px 14px; font-size:.95rem; background:var(--accent); color:#fff; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--line); }
+  button.x { background:transparent; color:var(--muted); padding:6px 10px; }
+  table { width:100%; border-collapse:collapse; }
+  td, th { padding:8px 4px; text-align:left; border-bottom:1px solid var(--line); }
+  td:last-child, th:last-child { text-align:right; }
+  .pos { color:#16a34a; } .neg { color:#dc2626; }
+  .hint { color:var(--muted); font-size:.85rem; }
+  ul { padding-left:20px; margin:8px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>分帳計算器</h1>
+
+  <section class="card">
+    <div class="row">
+      <div><label for="tax">服務費 %</label><input id="tax" type="number" min="0" step="any" value="0"></div>
+      <div><label for="tip">小費 / 折扣金額(折扣填負數)</label><input id="tip" type="number" step="any" value="0"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <label>每個人 — 名字 / 已付金額(幫大家先付的填這裡)/ 自己吃的金額</label>
+    <div id="people"></div>
+    <button class="ghost" id="add">+ 新增一位</button>
+    <p class="hint">「自己吃的金額」留空 = 平均分攤剩餘金額。若有填「已付」,該金額視為實際總花費(已含服務費),上方服務費 / 小費只在沒人填已付時才會加上。</p>
+  </section>
+
+  <section class="card">
+    <h2 style="font-size:1.05rem;margin-top:0">結算</h2>
+    <div id="result" class="hint">輸入金額後會自動計算</div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const peopleEl = $('#people');
+const STORE = 'split-bill-v1';
+
+function addPerson(name = '', paid = '', own = '') {
+  const d = document.createElement('div');
+  d.className = 'person';
+  d.innerHTML = `<input placeholder="名字" value="${esc(name)}">
+    <input type="number" min="0" step="any" placeholder="已付" value="${paid}">
+    <input type="number" min="0" step="any" placeholder="自己吃" value="${own}">
+    <button class="x" title="移除">✕</button>`;
+  d.querySelector('button').onclick = () => { d.remove(); update(); };
+  d.addEventListener('input', update);
+  peopleEl.appendChild(d);
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function read() {
+  return [...peopleEl.children].map((d, i) => {
+    const [n, p, o] = d.querySelectorAll('input');
+    return { name: n.value.trim() || `第${i + 1}位`, paid: parseFloat(p.value) || 0,
+             own: o.value === '' ? null : parseFloat(o.value) || 0 };
+  });
+}
+
+/* 核心計算(整數「分」運算避免浮點誤差) */
+function calc(people, servicePct, extra) {
+  const cents = x => Math.round(x * 100);
+  const total = people.reduce((s, p) => s + cents(p.paid), 0);
+  const fixed = people.reduce((s, p) => s + (p.own === null ? 0 : cents(p.own)), 0);
+  const flexible = people.filter(p => p.own === null);
+  const base = total ? total : fixed;       // 沒人填已付時,以個人金額加總為帳單
+  // 已付金額就是實際花費(已含服務費),只有沒人填已付時才額外加服務費 / 小費
+  const grand = total ? total : Math.round(base * (1 + servicePct / 100)) + cents(extra);
+  const ownSum = fixed;
+  const pool = base - ownSum;               // 剩餘平均分攤的部分(未含服務費)
+  const shares = people.map(p => {
+    if (p.own !== null) return cents(p.own);
+    return flexible.length ? Math.floor(pool / flexible.length) : 0;
+  });
+  // 餘數分給前面的人
+  if (flexible.length) {
+    let rem = pool - Math.floor(pool / flexible.length) * flexible.length;
+    people.forEach((p, i) => { if (p.own === null && rem > 0) { shares[i]++; rem--; } });
+  }
+  const shareSum = shares.reduce((a, b) => a + b, 0) || 1;
+  // 服務費 / 小費按比例分攤
+  let owed = shares.map(s => Math.round(s * grand / shareSum));
+  let diff = grand - owed.reduce((a, b) => a + b, 0);
+  for (let i = 0; diff !== 0 && owed.length; i = (i + 1) % owed.length) { owed[i] += Math.sign(diff); diff -= Math.sign(diff); }
+  const net = people.map((p, i) => cents(p.paid) - owed[i]); // 正 = 該收回,負 = 該付出
+  return { grand, owed, net };
+}
+
+/* 最少轉帳次數(貪婪法) */
+function settle(people, net) {
+  const cr = [], db = [];
+  net.forEach((v, i) => { if (v > 0) cr.push({ i, v }); else if (v < 0) db.push({ i, v: -v }); });
+  const out = [];
+  while (cr.length && db.length) {
+    cr.sort((a, b) => b.v - a.v); db.sort((a, b) => b.v - a.v);
+    const c = cr[0], d = db[0], m = Math.min(c.v, d.v);
+    out.push(`${people[d.i].name} → ${people[c.i].name}:${(m / 100).toLocaleString('zh-TW', { maximumFractionDigits: 2 })}`);
+    c.v -= m; d.v -= m;
+    if (!c.v) cr.shift(); if (!d.v) db.shift();
+  }
+  return out;
+}
+
+function update() {
+  const people = read();
+  try { localStorage.setItem(STORE, JSON.stringify({ people, tax: $('#tax').value, tip: $('#tip').value })); } catch {}
+  const el = $('#result');
+  if (!people.length) { el.textContent = '請先新增人員'; return; }
+  const r = calc(people, parseFloat($('#tax').value) || 0, parseFloat($('#tip').value) || 0);
+  const f = c => (c / 100).toLocaleString('zh-TW', { maximumFractionDigits: 2 });
+  const rows = people.map((p, i) => `<tr><td>${esc(p.name)}</td><td>${f(r.owed[i])}</td>
+    <td class="${r.net[i] >= 0 ? 'pos' : 'neg'}">${r.net[i] >= 0 ? '+' : ''}${f(r.net[i])}</td></tr>`).join('');
+  const steps = settle(people, r.net);
+  el.innerHTML = `<p>總計 <b>${f(r.grand)}</b></p>
+    <table><tr><th>姓名</th><th>應付</th><th>差額</th></tr>${rows}</table>
+    <p class="hint">差額 = 已付 − 應付(正數代表別人要還他)</p>
+    ${steps.length ? '<b>轉帳建議</b><ul>' + steps.map(s => `<li>${esc(s)}</li>`).join('') + '</ul>' : '<p class="hint">不需轉帳</p>'}`;
+}
+
+$('#add').onclick = () => { addPerson(); update(); };
+$('#tax').addEventListener('input', update); $('#tip').addEventListener('input', update);
+
+let saved = null;
+try { saved = JSON.parse(localStorage.getItem(STORE)); } catch {}
+if (saved && saved.people && saved.people.length) {
+  $('#tax').value = saved.tax; $('#tip').value = saved.tip;
+  saved.people.forEach(p => addPerson(p.name, p.paid || '', p.own === null ? '' : p.own));
+} else { addPerson('我'); addPerson('朋友'); }
+update();
+</script>
+</body>
+</html>
